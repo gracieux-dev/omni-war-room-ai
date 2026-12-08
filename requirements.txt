@@ -45,3 +45,6 @@ cognee==1.1.0
 sqlalchemy==2.0.44
 psycopg[binary]==3.2.12
 Authlib==1.6.5          # requis par st.login (connexion Google/OIDC)
+curl_cffi==0.17.0       # requêtes avec l'empreinte réseau de Chrome (passe beaucoup d'anti-robots)
+altair==6.4.0           # courbe d'historique des prix
+tzdata==2025.3          # fuseaux horaires (absents de Windows)

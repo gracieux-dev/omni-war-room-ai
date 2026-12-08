@@ -9,32 +9,56 @@ from sqlalchemy.orm import Session
 from pricewatch import billing, config, notify
 from pricewatch.diff import Reading, compare
 from pricewatch.extract import Offer, extract_offer, looks_blocked, visible_text
-from pricewatch.fetch import brightdata_available, fetch_brightdata, fetch_direct
+from pricewatch.fetch import configured_providers, fetch_direct, fetch_via
 from pricewatch.llm import extract_with_llm, llm_available
 from pricewatch.models import Account, Event, Snapshot, Target, utcnow
+from pricewatch.platforms import platform_offer
+
+
+def _usable(page) -> bool:
+    return page.error is None and bool(page.html) and not looks_blocked(page.status, page.html)
 
 
 def read_page(url: str) -> tuple[Offer, str, str | None]:
-    """Renvoie (offre, via, erreur). Direct d'abord, Bright Data si bloqué, LLM en dernier."""
-    page = fetch_direct(url)
-    offer = Offer()
-    blocked = page.error is not None or looks_blocked(page.status, page.html)
-    if not blocked:
-        offer = extract_offer(page.html)
-    if not offer.found and brightdata_available():
-        bd = fetch_brightdata(url)
-        if bd.error is None:
-            page = bd
-            offer = extract_offer(page.html)
-    if not offer.found and page.html and not looks_blocked(page.status, page.html) and llm_available():
-        offer = extract_with_llm(visible_text(page.html))
-    if offer.found:
-        return offer, page.via, None
-    if page.error:
-        return offer, page.via, page.error
-    if looks_blocked(page.status, page.html):
-        return offer, page.via, "Page bloquée par le site (anti-robot)"
-    return offer, page.via, "Prix introuvable sur la page"
+    """Renvoie (offre, source, erreur), en essayant les sources de la moins chère à la plus chère.
+
+    1. API publique Shopify / WooCommerce   (gratuit, exact)
+    2. Page HTML en direct                    (gratuit)
+    3. API de scraping configurées, dans l'ordre (offres gratuites puis payantes)
+    4. LLM sur la dernière page lisible       (seulement si aucun prix n'a été trouvé)
+    """
+    offer = platform_offer(url)
+    if offer:
+        return offer, "direct", None
+
+    pages = [fetch_direct(url)]
+    if _usable(pages[0]):
+        offer = extract_offer(pages[0].html)
+        if offer.found:
+            return offer, "direct", None
+
+    if not _usable(pages[0]):
+        for provider in configured_providers():
+            page = fetch_via(provider, url)
+            pages.append(page)
+            if _usable(page):
+                offer = extract_offer(page.html)
+                if offer.found:
+                    return offer, provider.name, None
+                break  # page obtenue mais sans prix : inutile de payer un autre fournisseur
+
+    readable = next((p for p in reversed(pages) if _usable(p)), None)
+    if readable and llm_available():
+        offer = extract_with_llm(visible_text(readable.html))
+        if offer.found:
+            return offer, readable.via, None
+
+    last = pages[-1]
+    if readable:
+        return Offer(), readable.via, "Prix introuvable sur la page"
+    if last.error:
+        return Offer(), last.via, last.error
+    return Offer(), last.via, "Page bloquée par le site (anti-robot)"
 
 
 def _reading(s: Snapshot | Offer) -> Reading:

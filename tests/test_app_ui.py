@@ -7,6 +7,11 @@ from streamlit.testing.v1 import AppTest
 APP = "pricewatch/app.py"
 
 
+def html_of(at) -> str:
+    """Contenu concaténé des blocs st.html de la page."""
+    return "\n".join(e.proto.body for e in at.get("html"))
+
+
 @pytest.fixture
 def app_env(tmp_path, monkeypatch):
     db_url = f"sqlite:///{(tmp_path / 'pw.db').as_posix()}"
@@ -24,8 +29,8 @@ def app_env(tmp_path, monkeypatch):
 def test_empty_dashboard_renders(app_env):
     at = AppTest.from_file(APP, default_timeout=30).run()
     assert not at.exception
-    assert [t.label for t in at.tabs] == ["Produits suivis", "Alertes", "Réglages & abonnement"]
-    assert any("Aucun produit suivi" in i.value for i in at.info)
+    assert [t.label for t in at.tabs] == ["Vos concurrents", "Alertes", "Compte et abonnement"]
+    assert "Commencez par un concurrent." in html_of(at)
 
 
 def test_dashboard_with_history_and_events(app_env):
@@ -52,12 +57,37 @@ def test_dashboard_with_history_and_events(app_env):
 
     at = AppTest.from_file(APP, default_timeout=30).run()
     assert not at.exception
-    table = at.dataframe[0].value
-    assert table.iloc[0]["Prix"] == "39,00 €"
-    assert table.iloc[0]["Variation"] == "-20,4 %"
-    alerts = " ".join(m.value for m in at.markdown)
-    assert "Baisse de prix" in alerts
-    assert "\\[promo\\]" in alerts  # le texte venu du site est échappé
+    page = html_of(at)
+    assert 'aria-label="39,00 €"' in page                  # étiquette de prix
+    assert '<span class="pl-was">49,00 €</span>' in page   # ancien prix barré
+    assert "-20,4 %" in page
+    assert "1 changement chez vos concurrents depuis hier." in page
+    assert "Baisse de prix : 49,00 € → 39,00 €" in page
+    # Texte venu du site affiché tel quel, sans balise interprétée.
+    assert "Sac [promo](http://x)" in page
+
+
+def test_scraped_html_is_escaped(app_env):
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import Session
+
+    from pricewatch.models import Account, Base, Snapshot, Target
+
+    engine = create_engine(app_env)
+    Base.metadata.create_all(engine)
+    with Session(engine) as s:
+        acc = Account(email="test@boutique.fr", plan="free", min_change_pct=1.0)
+        s.add(acc)
+        s.flush()
+        t = Target(account_id=acc.id, url="https://shop.fr/p", label='<img src=x onerror="alert(1)">')
+        s.add(t)
+        s.flush()
+        s.add(Snapshot(target_id=t.id, price=Decimal("10"), currency="EUR",
+                       promo="<b>-50%</b>", method="jsonld", via="direct"))
+        s.commit()
+    page = html_of(AppTest.from_file(APP, default_timeout=30).run())
+    assert "<img src=x" not in page and "&lt;img src=x" in page
+    assert "<b>-50%</b>" not in page
 
 
 def test_settings_reject_bad_slack_webhook(app_env):

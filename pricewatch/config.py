@@ -1,6 +1,7 @@
 """Formules d'abonnement et réglages lus dans l'environnement."""
 import os
 from dataclasses import dataclass
+from pathlib import Path
 
 
 @dataclass(frozen=True)
@@ -34,7 +35,11 @@ def env(name: str, default: str = "") -> str:
     return os.getenv(name, default).strip()
 
 
-DATABASE_URL = env("DATABASE_URL", "sqlite:///data/pricewatch.db")
+_ROOT = Path(__file__).resolve().parent.parent
+DATABASE_URL = env("DATABASE_URL", f"sqlite:///{(_ROOT / 'data' / 'pricewatch.db').as_posix()}")
+
+# Fuseau horaire d'affichage des dates (les dates sont stockées en UTC).
+TIMEZONE = env("PRICEWATCH_TIMEZONE", "Europe/Paris")
 
 # Seuil par défaut, en %, sous lequel une variation de prix ne déclenche pas d'alerte.
 DEFAULT_MIN_CHANGE_PCT = 1.0

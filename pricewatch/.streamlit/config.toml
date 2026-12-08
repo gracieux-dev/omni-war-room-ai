@@ -1,0 +1,19 @@
+# Thème de PriceWatch. Streamlit lit ce fichier quand on lance l'app depuis pricewatch/ :
+#   cd pricewatch && streamlit run app.py
+[server]
+headless = true
+enableStaticServing = true
+
+[browser]
+gatherUsageStats = false
+
+[client]
+toolbarMode = "minimal"
+showSidebarNavigation = false
+
+[theme]
+base = "light"
+primaryColor = "#16213A"
+backgroundColor = "#F6F7F9"
+secondaryBackgroundColor = "#FFFFFF"
+textColor = "#16213A"

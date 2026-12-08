@@ -2,14 +2,21 @@
 
 > Alerte e-mail ou Slack dès qu'un concurrent change son prix, tombe en rupture de stock ou lance une promo.
 
-PriceWatch est la version commerciale d'OmniWarRoom AI. Elle reprend la collecte web du projet de hackathon (Bright Data, Groq) et la recentre sur un besoin que les e-commerçants paient : savoir **ce qui a changé** chez leurs concurrents, avec des faits précis (« 49,00 € → 39,00 € ») plutôt qu'un score de menace.
+PriceWatch est la version commerciale d'OmniWarRoom AI. Elle reprend la collecte web du projet de hackathon et la recentre sur un besoin que les e-commerçants paient : savoir **ce qui a changé** chez leurs concurrents, avec des faits précis (« 49,00 € → 39,00 € ») plutôt qu'un score de menace.
 
 ## Fonctionnement
 
 1. Le client colle l'adresse des pages produit de ses concurrents.
-2. Le worker relève chaque page à l'intervalle de sa formule :
-   - requête directe d'abord (gratuite), Bright Data Web Unlocker seulement si le site bloque ;
-   - extraction du prix, de la devise, du stock et des promos, de la méthode la moins chère à la plus chère : JSON-LD schema.org, balises meta, élément HTML « price », puis un LLM Groq en dernier recours.
+2. Le worker relève chaque page à l'intervalle de sa formule, en essayant les sources de la moins chère à la plus chère :
+
+   | Source | Coût | Quand |
+   |---|---|---|
+   | API publique Shopify (`/products/<handle>.js` et `.json`) ou WooCommerce (Store API) | Gratuit | Pages `/products/…`, `/product/…` ou `/produit/…` |
+   | Page HTML en direct, avec l'empreinte réseau de Chrome (`curl_cffi`) | Gratuit | Toutes les pages |
+   | API de scraping : ScrapingAnt, ZenRows, ScraperAPI, Scrapfly, ScrapingBee, Bright Data | Offres gratuites mensuelles, puis payant | Seulement si le site bloque la requête directe |
+   | LLM Groq sur le texte de la page | Quelques centimes | Seulement si aucun prix n'a été trouvé |
+
+   Les fournisseurs de scraping sont essayés dans l'ordre (modifiable avec `SCRAPER_ORDER`). Si l'un refuse, parce que son quota est épuisé par exemple, on passe au suivant. En cumulant les offres gratuites mensuelles (environ 10 000 requêtes chez ScrapingAnt, 5 000 chez ZenRows et 1 000 chez ScraperAPI en décembre 2026, **à vérifier**), on couvre des milliers de pages bloquées par mois sans payer. Dans une page HTML, le prix est cherché dans les données structurées JSON-LD, puis dans les balises meta, puis dans l'élément « price ».
 3. Chaque relevé est comparé au précédent : baisse ou hausse de prix (au-delà d'un seuil réglable), rupture, retour en stock, début ou fin de promo.
 4. Les changements sont regroupés en un seul message par client, envoyé par e-mail et/ou Slack, et affichés dans l'interface avec l'historique des prix.
 
@@ -21,7 +28,7 @@ PriceWatch est la version commerciale d'OmniWarRoom AI. Elle reprend la collecte
 | Starter | 29 €/mois | 25 | toutes les 6 h |
 | Pro | 79 €/mois | 100 | toutes les 3 h |
 
-Les limites sont dans [`pricewatch/config.py`](pricewatch/config.py). Elles sont calculées pour que le pire cas reste rentable, c'est-à-dire si chaque relevé passe par Bright Data. Avec l'hypothèse d'environ 1,50 $ pour 1 000 requêtes Web Unlocker (**à vérifier sur votre tarif Bright Data**), un client Pro coûte au plus 100 × 8 × 30 = 24 000 requêtes, soit environ 36 $ par mois. En pratique, beaucoup de boutiques (Shopify notamment) répondent aux requêtes directes, qui ne coûtent rien.
+Les limites sont dans [`pricewatch/config.py`](pricewatch/config.py). Elles restent rentables même dans le pire cas, si chaque relevé d'un client Pro passe par une API payante : 100 produits × 8 relevés × 30 jours = 24 000 requêtes par mois, soit quelques dollars au tarif des API les moins chères (de 0,10 à 0,50 $ les 1 000 requêtes simples selon les comparatifs de fin 2026, **à vérifier**). En pratique, la plupart des relevés passent par les sources gratuites.
 
 ## Architecture
 
@@ -30,9 +37,13 @@ pricewatch/
 ├── app.py        Interface client Streamlit (connexion Google, produits, alertes, abonnement)
 ├── worker.py     Boucle de relevés : python -m pricewatch.worker
 ├── monitor.py    Relevé d'une cible, comparaison, échéances, envoi des alertes
+├── ui.py         Feuille de style et fragments HTML (étiquettes de prix, lignes, alertes)
+├── static/fonts/ Polices auto-hébergées : Big Shoulders Display et Figtree (licence OFL)
+├── .streamlit/   Thème de l'interface (distinct de celui de la démo)
+├── platforms.py  API publiques Shopify et WooCommerce
 ├── extract.py    Extraction prix / stock / promo (JSON-LD, meta, HTML)
 ├── llm.py        Extraction par LLM (dernier recours)
-├── fetch.py      Requête directe, Bright Data, refus des adresses internes
+├── fetch.py      Requête directe (curl_cffi), API de scraping, refus des adresses internes
 ├── diff.py       Détection des changements entre deux relevés
 ├── notify.py     E-mail (SMTP) et Slack
 ├── billing.py    Abonnements Stripe (Payment Links + lecture de l'API)
@@ -47,9 +58,9 @@ pricewatch/
 python -m venv .venv && source .venv/bin/activate      # Windows : .venv\Scripts\activate
 pip install -r requirements-dev.txt
 cp .env.example .env        # renseigner au moins PRICEWATCH_DEV_EMAIL pour se connecter sans Google
-streamlit run pricewatch/app.py
-python -m pricewatch.worker  # dans un second terminal
-pytest                       # tests
+pytest                                  # tests, depuis la racine
+python -m pricewatch.worker             # worker, depuis la racine (second terminal)
+cd pricewatch && streamlit run app.py   # interface, lancée depuis pricewatch/ pour charger son thème
 ```
 
 ## Mise en production
@@ -68,7 +79,9 @@ pytest                       # tests
 ## Limites connues et points juridiques
 
 - Le relevé du premier « price » de la page HTML peut se tromper sur les pages qui affichent plusieurs produits. Le JSON-LD, présent sur la plupart des boutiques, est prioritaire.
-- Les sites qui chargent leur prix en JavaScript sans données structurées ne sont lisibles qu'avec Bright Data ou le LLM.
+- Les sites qui chargent leur prix en JavaScript sans données structurées ne sont lisibles qu'avec une API de scraping ou le LLM. Certains anti-robots (par exemple sur decathlon.fr) bloquent aussi les requêtes directes avec l'empreinte de Chrome.
+- Les prix relevés sont ceux du pays du serveur : Shopify adapte la devise et le prix au visiteur. Pour des clients français, hébergez le worker en Europe.
+- Les polices sont servies par l'application elle-même, pas par Google Fonts : l'adresse IP des visiteurs n'est pas transmise à Google.
 - Vérifiez les conditions d'utilisation des sites surveillés. PriceWatch ne relève que des pages publiques, à faible fréquence, mais certains sites interdisent toute collecte automatisée.
 - Les adresses saisies par les clients sont relevées par le serveur : les adresses internes (localhost, réseau privé, métadonnées cloud) sont refusées, y compris après redirection.
 

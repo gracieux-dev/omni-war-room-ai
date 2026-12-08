@@ -40,3 +40,8 @@ cognee==1.1.0
 
 # pyttsx3 removed: local TTS only, requires espeak system libs not on cloud
 # fpdf2 removed: only used by lol.py (pitch deck generator), not the web app
+
+# PriceWatch (SaaS)
+sqlalchemy==2.0.44
+psycopg[binary]==3.2.12
+Authlib==1.6.5          # requis par st.login (connexion Google/OIDC)

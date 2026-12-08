@@ -231,3 +231,8 @@ ui/static/worker_brain_state.json
 # Temp/build artifacts
 summary.html
 test_run.py
+
+# PriceWatch
+.venv-pw/
+data/*.db
+.claude/settings.local.json

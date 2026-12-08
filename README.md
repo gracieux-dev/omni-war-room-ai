@@ -1,4 +1,83 @@
-# OmniWarRoom AI
+# PriceWatch (OmniWarRoom AI)
+
+> Alerte e-mail ou Slack dès qu'un concurrent change son prix, tombe en rupture de stock ou lance une promo.
+
+PriceWatch est la version commerciale d'OmniWarRoom AI. Elle reprend la collecte web du projet de hackathon (Bright Data, Groq) et la recentre sur un besoin que les e-commerçants paient : savoir **ce qui a changé** chez leurs concurrents, avec des faits précis (« 49,00 € → 39,00 € ») plutôt qu'un score de menace.
+
+## Fonctionnement
+
+1. Le client colle l'adresse des pages produit de ses concurrents.
+2. Le worker relève chaque page à l'intervalle de sa formule :
+   - requête directe d'abord (gratuite), Bright Data Web Unlocker seulement si le site bloque ;
+   - extraction du prix, de la devise, du stock et des promos, de la méthode la moins chère à la plus chère : JSON-LD schema.org, balises meta, élément HTML « price », puis un LLM Groq en dernier recours.
+3. Chaque relevé est comparé au précédent : baisse ou hausse de prix (au-delà d'un seuil réglable), rupture, retour en stock, début ou fin de promo.
+4. Les changements sont regroupés en un seul message par client, envoyé par e-mail et/ou Slack, et affichés dans l'interface avec l'historique des prix.
+
+## Formules
+
+| Formule | Prix | Produits suivis | Fréquence |
+|---|---|---|---|
+| Gratuit | 0 € | 3 | toutes les 24 h |
+| Starter | 29 €/mois | 25 | toutes les 6 h |
+| Pro | 79 €/mois | 100 | toutes les 3 h |
+
+Les limites sont dans [`pricewatch/config.py`](pricewatch/config.py). Elles sont calculées pour que le pire cas reste rentable, c'est-à-dire si chaque relevé passe par Bright Data. Avec l'hypothèse d'environ 1,50 $ pour 1 000 requêtes Web Unlocker (**à vérifier sur votre tarif Bright Data**), un client Pro coûte au plus 100 × 8 × 30 = 24 000 requêtes, soit environ 36 $ par mois. En pratique, beaucoup de boutiques (Shopify notamment) répondent aux requêtes directes, qui ne coûtent rien.
+
+## Architecture
+
+```
+pricewatch/
+├── app.py        Interface client Streamlit (connexion Google, produits, alertes, abonnement)
+├── worker.py     Boucle de relevés : python -m pricewatch.worker
+├── monitor.py    Relevé d'une cible, comparaison, échéances, envoi des alertes
+├── extract.py    Extraction prix / stock / promo (JSON-LD, meta, HTML)
+├── llm.py        Extraction par LLM (dernier recours)
+├── fetch.py      Requête directe, Bright Data, refus des adresses internes
+├── diff.py       Détection des changements entre deux relevés
+├── notify.py     E-mail (SMTP) et Slack
+├── billing.py    Abonnements Stripe (Payment Links + lecture de l'API)
+├── models.py     Comptes, cibles, relevés, événements
+├── db.py         Postgres (DATABASE_URL) ou SQLite en local
+└── config.py     Formules et réglages
+```
+
+## Lancer en local
+
+```bash
+python -m venv .venv && source .venv/bin/activate      # Windows : .venv\Scripts\activate
+pip install -r requirements-dev.txt
+cp .env.example .env        # renseigner au moins PRICEWATCH_DEV_EMAIL pour se connecter sans Google
+streamlit run pricewatch/app.py
+python -m pricewatch.worker  # dans un second terminal
+pytest                       # tests
+```
+
+## Mise en production
+
+1. **Hébergement** (Railway ou Render) : le `Procfile` déclare deux processus, `web` (l'interface) et `worker` (les relevés). Lancez les deux, avec une base Postgres attachée (`DATABASE_URL`).
+2. **Connexion Google** : créez un ID client OAuth dans Google Cloud Console, puis copiez [`.streamlit/secrets.toml.example`](.streamlit/secrets.toml.example) dans les secrets de l'hébergeur. Ne définissez **jamais** `PRICEWATCH_DEV_EMAIL` en production : cette variable désactive la connexion.
+3. **Stripe** :
+   - créez deux produits avec un prix mensuel (Starter 29 €, Pro 79 €) et notez leurs ID (`price_...`) dans `STRIPE_PRICE_STARTER` / `STRIPE_PRICE_PRO` ;
+   - créez un Payment Link par prix (`STRIPE_LINK_STARTER` / `STRIPE_LINK_PRO`) ;
+   - activez le portail client et mettez son lien dans `STRIPE_PORTAL_URL` ;
+   - `STRIPE_SECRET_KEY` sert uniquement à lire les abonnements. Une clé restreinte en lecture seule sur Customers et Subscriptions suffit.
+
+   La formule est relue dans Stripe à la connexion, avec le bouton « J'ai payé », et toutes les 6 h par le worker, ce qui applique aussi les résiliations. Le client doit payer avec l'e-mail de son compte Google (il est prérempli dans le lien).
+4. **Alertes e-mail** : `MAIL_SENDER` / `MAIL_PASSWORD`, comme pour la démo. Pour un vrai volume, passez à un service d'envoi transactionnel (Brevo, Postmark, Resend).
+
+## Limites connues et points juridiques
+
+- Le relevé du premier « price » de la page HTML peut se tromper sur les pages qui affichent plusieurs produits. Le JSON-LD, présent sur la plupart des boutiques, est prioritaire.
+- Les sites qui chargent leur prix en JavaScript sans données structurées ne sont lisibles qu'avec Bright Data ou le LLM.
+- Vérifiez les conditions d'utilisation des sites surveillés. PriceWatch ne relève que des pages publiques, à faible fréquence, mais certains sites interdisent toute collecte automatisée.
+- Les adresses saisies par les clients sont relevées par le serveur : les adresses internes (localhost, réseau privé, métadonnées cloud) sont refusées, y compris après redirection.
+
+---
+
+# Démo d'origine : OmniWarRoom AI (hackathon)
+
+La démo multi-agents du hackathon reste disponible et inchangée : `streamlit run ui/app.py`.
+
 > **Autonomous Multi-Agent Swarm for Real-Time Competitive Intelligence & Automated Market Countermeasures**
 
 Built for the **Bright Data AI Agents & Web Data Hackathon (Lablab.ai)**.  
@@ -122,9 +201,9 @@ bash start.sh
 3. Add all env vars in the Secrets section
 
 ### Railway / Render
-The `Procfile` is included:
+The `Procfile` now starts PriceWatch. To deploy this demo instead, use the start command:
 ```
-web: streamlit run ui/app.py --server.port $PORT --server.address 0.0.0.0
+streamlit run ui/app.py --server.port $PORT --server.address 0.0.0.0
 ```
 Add env vars in the platform dashboard.
 
